@@ -11,15 +11,15 @@ os.environ['CUDA_VISIBLE_DEVICES'] = '-1'  # Disable GPU
 # Flask setup
 # -------------------------------
 app = Flask(__name__)
-app.config['UPLOAD_FOLDER'] = 'static/uploads'
-app.config['CAM_FOLDER'] = 'static/cams'
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+app.config['UPLOAD_FOLDER'] = os.path.join(BASE_DIR, 'static', 'uploads')
+app.config['CAM_FOLDER'] = os.path.join(BASE_DIR, 'static', 'cams')
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 os.makedirs(app.config['CAM_FOLDER'], exist_ok=True)
 
 # -------------------------------
 # Load model automatically
 # -------------------------------
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if os.path.exists(os.path.join(BASE_DIR, 'melanoma_model.h5')):
     MODEL_PATH = os.path.join(BASE_DIR, 'melanoma_model.h5')
 elif os.path.exists(os.path.join(BASE_DIR, 'model.h5')):
@@ -55,7 +55,7 @@ def make_gradcam_heatmap(img_array, model, last_conv_layer_name='Conv_1'):
     conv_outputs = conv_outputs[0]
     heatmap = conv_outputs @ pooled_grads[..., tf.newaxis]
     heatmap = tf.squeeze(heatmap)
-    heatmap = tf.maximum(heatmap,0)/tf.math.reduce_max(heatmap)
+    heatmap = tf.maximum(heatmap,0)/(tf.math.reduce_max(heatmap) + 1e-8)
     return heatmap.numpy()
 
 def generate_gradcam(img_path, img_array, model, alpha=0.4):
@@ -69,13 +69,13 @@ def generate_gradcam(img_path, img_array, model, alpha=0.4):
     
     heatmap = cv2.resize(heatmap, (224,224))
     heatmap = np.uint8(255 * heatmap)
-    jet = cv2.applyColorMap(heatmap, cv2.COLORMAP_JET)
+    jet = cv2.cvtColor(cv2.applyColorMap(heatmap, cv2.COLORMAP_JET), cv2.COLOR_BGR2RGB)
     
     superimposed = cv2.addWeighted(img, 1-alpha, jet, alpha, 0)
     superimposed = Image.fromarray(superimposed)
     
     filename = 'gradcam_' + os.path.basename(img_path)
-    save_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+    save_path = os.path.join(app.config['CAM_FOLDER'], filename)
     superimposed.save(save_path)
     return filename
 # -------------------------------
