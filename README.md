@@ -91,7 +91,7 @@ venv\Scripts\activate      # Windows
 # source venv/bin/activate  # Linux/macOS
 
 # 3. Install dependencies
-pip install tensorflow opencv-python scikit-learn matplotlib seaborn flask numpy
+pip install -r requirements.txt
 ```
 
 ### Dataset Structure
@@ -125,7 +125,7 @@ This will:
 1. Load and preprocess the dataset with augmentation
 2. Fine-tune MobileNetV2 on your data
 3. Evaluate on the validation set with full metrics
-4. Save the trained model as `melanoma_model.h5`
+4. Save the trained model as `flask_app/melanoma_model.h5` (where the web app loads it)
 5. Generate ROC curve and confusion matrix plots
 
 ### Run the Web App

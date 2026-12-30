@@ -28,6 +28,8 @@ TRAIN_DIR = 'data/train'
 VAL_DIR = 'data/val'
 IMG_SIZE = (224, 224)
 BATCH_SIZE = 32
+EPOCHS = int(os.getenv('EPOCHS', '10'))  # per training phase
+MODEL_PATH = os.path.join('flask_app', 'melanoma_model.h5')  # where the web app loads it
 
 # Data Augmentation & Normalization
 train_datagen = ImageDataGenerator(
@@ -51,22 +53,22 @@ try:
     val_generator = val_datagen.flow_from_directory(
         VAL_DIR, target_size=IMG_SIZE, batch_size=BATCH_SIZE, class_mode='binary', shuffle=False
     )
-    steps_per_epoch = train_generator.samples // BATCH_SIZE
-    val_steps = val_generator.samples // BATCH_SIZE
-except:
+    HAS_DATA = train_generator.samples > 0 and val_generator.samples > 0
+except FileNotFoundError:
+    HAS_DATA = False
+if not HAS_DATA:
     print("Warning: Dataset directories not found. Please ensure ISIC dataset is placed in 'data/train' and 'data/val'.")
-    print("Proceeding with placeholder variables for demonstration.")
-    steps_per_epoch = 10
-    val_steps = 5
+    print("Training will be skipped.")
 
 # Baseline Architecture
-base_model = MobileNetV2(input_shape=(224, 224, 3), include_top=False, weights='imagenet')
+# input_tensor keeps the backbone layers in the top-level graph, so Grad-CAM can
+# reach 'Conv_1' (here and in flask_app/app.py)
+inputs = Input(shape=(224, 224, 3))
+base_model = MobileNetV2(input_tensor=inputs, include_top=False, weights='imagenet')
 base_model.trainable = False # Freeze base layers
 
 # To implement MC Dropout later, we specify training=True in the Dropout layer
-inputs = Input(shape=(224, 224, 3))
-x = base_model(inputs, training=False)
-x = GlobalAveragePooling2D()(x)
+x = GlobalAveragePooling2D()(base_model.output)
 x = Dense(128, activation='relu')(x)
 # Set training=True to keep dropout active during inference for MC Dropout
 x = Dropout(0.5)(x, training=True) 
@@ -80,16 +82,13 @@ baseline_model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=0.001),
 
 print(baseline_model.summary())
 
-# Training Baseline Model (commented out to prevent execution error without data)
-'''
-history_baseline = baseline_model.fit(
-    train_generator,
-    validation_data=val_generator,
-    epochs=10,
-    steps_per_epoch=steps_per_epoch,
-    validation_steps=val_steps
-)
-'''
+# Train the baseline model (only when the dataset is present)
+if HAS_DATA:
+    history_baseline = baseline_model.fit(
+        train_generator,
+        validation_data=val_generator,
+        epochs=EPOCHS
+    )
 
 # ==========================================
 # WEEK 2: Fine-Tuning & Recall Optimization
@@ -100,6 +99,10 @@ print("\n--- WEEK 2: Fine-Tuning & Evaluation ---")
 base_model.trainable = True
 for layer in base_model.layers[:-20]:
     layer.trainable = False
+# Keep BatchNorm in inference mode so fine-tuning does not destroy its statistics
+for layer in base_model.layers:
+    if isinstance(layer, tf.keras.layers.BatchNormalization):
+        layer.trainable = False
 
 # Compile with a lower learning rate for fine-tuning
 fine_tune_optimizer = tf.keras.optimizers.Adam(learning_rate=1e-5)
@@ -112,18 +115,15 @@ baseline_model.compile(optimizer=fine_tune_optimizer,
 # Malignant (Class 1) is usually minority. Give it a higher weight.
 class_weight = {0: 1.0, 1: 3.0}
 
-# Fine-Tuning Training (commented out)
-'''
-history_finetune = baseline_model.fit(
-    train_generator,
-    validation_data=val_generator,
-    epochs=10,
-    class_weight=class_weight,
-    steps_per_epoch=steps_per_epoch,
-    validation_steps=val_steps
-)
-baseline_model.save('melanoma_model.h5')
-'''
+# Fine-tune and save (only when the dataset is present)
+if HAS_DATA:
+    history_finetune = baseline_model.fit(
+        train_generator,
+        validation_data=val_generator,
+        epochs=EPOCHS,
+        class_weight=class_weight
+    )
+    baseline_model.save(MODEL_PATH)
 
 def evaluate_model(model, val_gen):
     """ Evaluate model and generate confusion matrix & ROC curve """
@@ -133,7 +133,7 @@ def evaluate_model(model, val_gen):
     
     # Adjust threshold for high recall
     threshold = 0.4 
-    y_pred = (y_pred_prob > threshold).astype(int)
+    y_pred = (y_pred_prob > threshold).astype(int).ravel()
     
     acc = accuracy_score(y_true, y_pred)
     prec = precision_score(y_true, y_pred)
@@ -192,7 +192,7 @@ def make_gradcam_heatmap(img_array, model, last_conv_layer_name, pred_index=None
     
     heatmap = last_conv_layer_output @ pooled_grads[..., tf.newaxis]
     heatmap = tf.squeeze(heatmap)
-    heatmap = tf.maximum(heatmap, 0) / tf.math.reduce_max(heatmap)
+    heatmap = tf.maximum(heatmap, 0) / (tf.math.reduce_max(heatmap) + 1e-8)
     return heatmap.numpy()
 
 def save_and_display_gradcam(img_path, heatmap, cam_path="cam.jpg", alpha=0.4):
@@ -204,7 +204,7 @@ def save_and_display_gradcam(img_path, heatmap, cam_path="cam.jpg", alpha=0.4):
     img = cv2.resize(img, (224, 224))
     
     heatmap = np.uint8(255 * heatmap)
-    jet = plt.cm.get_cmap("jet")
+    jet = plt.get_cmap("jet")
     jet_colors = jet(np.arange(256))[:, :3]
     jet_heatmap = jet_colors[heatmap]
     
@@ -235,4 +235,8 @@ def mc_dropout_predict(model, img_array, num_samples=30):
     
     return mean_pred, variance, is_uncertain
 
-print("Pipeline script ready. Execute steps with data to train and save 'melanoma_model.h5'.")
+if HAS_DATA:
+    evaluate_model(baseline_model, val_generator)
+    print(f"Done. Model saved to {MODEL_PATH}")
+else:
+    print("No dataset found, so nothing was trained. Add data/train and data/val, then run again.")
